@@ -84,9 +84,9 @@ Evaluated on the held-out 20% test split using the 13 curated production feature
 
 | Metric | Score | Description |
 | :--- | :--- | :--- |
-| **RMSE** | `[$24,273]` | Root Mean Squared Error (penalizes large errors) |
-| **MAE** | `[$18,003]` | Mean Absolute Error (typical prediction margin) |
-| **$R^2$ Score** | `[0.8933]` | Proportion of price variance explained by the model |
+| **RMSE** | $24,273 | Root Mean Squared Error (penalizes large errors) |
+| **MAE** | $18,003 | Mean Absolute Error (typical prediction margin) |
+| **$R^2$ Score** | 0.8933 | Proportion of price variance explained by the model |
 
 ---
 
