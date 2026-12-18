@@ -21,7 +21,7 @@ def load_artifacts():
 
 
 model, metadata = load_artifacts()
-REF_YEAR = metadata["reference_year"]
+REF_YEAR = int(metadata["reference_year"])
 
 KITCHEN_LABELS = {
     "Fa": "Fair",
@@ -65,7 +65,12 @@ fireplaces = st.sidebar.slider("Fireplaces", 0, 4, 1)
 
 col_s7, col_s8 = st.sidebar.columns(2)
 year_built = col_s7.number_input("Year Built", 1880, REF_YEAR, 1995)
-year_remod = col_s8.number_input("Last Remodeled", year_built, REF_YEAR, max(year_built, 2000))
+year_remod = col_s8.number_input("Last Remodeled", 1880, REF_YEAR, 2000)
+
+# Ensure remodel year is never earlier than year built without crashing widget bounds
+effective_remod_year = max(year_built, year_remod)
+if year_remod < year_built:
+    st.sidebar.caption(f"ℹ️ Remodel year adjusted to {effective_remod_year} (matches Year Built).")
 
 # Build current property DataFrame
 current_house = pd.DataFrame([{
@@ -80,7 +85,7 @@ current_house = pd.DataFrame([{
     "KitchenQual": kitchen_qual,
     "Fireplaces": fireplaces,
     "YearBuilt": year_built,
-    "YearRemodAdd": year_remod,
+    "YearRemodAdd": effective_remod_year,
     "YrSold": REF_YEAR,
 }])
 
@@ -94,7 +99,7 @@ with col_est:
     st.subheader("📊 Current Valuation")
     st.metric(label="Estimated Market Value", value=f"${current_price:,.0f}")
     mae = metadata["metrics"]["mae"]
-    st.caption(f"Typical model margin (±MAE): **${current_price - mae:,.0f} – ${current_price + mae:,.0f}**")
+    st.caption(f"Typical model margin (±MAE): **${max(0, current_price - mae):,.0f} – ${current_price + mae:,.0f}**")
 
     st.markdown("#### Property Summary")
     st.dataframe(
@@ -104,7 +109,7 @@ with col_est:
                 f"{gr_liv_area + total_bsmt_sf:,} sq ft",
                 f"{full_bath + 0.5 * half_bath:.1f}",
                 f"{REF_YEAR - year_built} yrs",
-                f"{REF_YEAR - year_remod} yrs",
+                f"{REF_YEAR - effective_remod_year} yrs",
             ],
         }),
         hide_index=True,
@@ -116,31 +121,47 @@ with col_sim:
     st.write("Select upgrades below to simulate how renovations affect your home's value.")
 
     r1, r2 = st.columns(2)
-    add_sqft = r1.number_input("Add Living Area (+sq ft)", 0, 1500, 0, step=50)
-    add_bath = r2.checkbox("Add 1 Full Bathroom")
-    add_garage = r1.checkbox("Expand Garage (+1 Car)")
-    add_fireplace = r2.checkbox("Add a Fireplace")
-    upgrade_kitchen = r1.checkbox("Upgrade Kitchen to Excellent (Ex)")
-    upgrade_quality = r2.slider("Boost Overall Quality (+points)", 0, 3, 0)
+    with r1:
+        add_sqft = st.number_input("Add Living Area (+sq ft)", 0, 1500, 0, step=50)
+        add_garage = st.checkbox("Expand Garage (+1 Car)", disabled=(garage_cars >= 4))
+        upgrade_kitchen = st.checkbox("Upgrade Kitchen to Excellent (Ex)", disabled=(kitchen_qual == "Ex"))
+    with r2:
+        add_bath = st.checkbox("Add 1 Full Bathroom")
+        add_fireplace = st.checkbox("Add a Fireplace")
+        upgrade_quality = st.slider(
+            "Boost Overall Quality (+points)",
+            min_value=0,
+            max_value=3,
+            value=0,
+            disabled=(overall_qual >= 10),
+        )
+
     renovation_cost = st.number_input(
         "Estimated Renovation Cost ($)", min_value=0, max_value=500000, value=25000, step=1000
     )
 
-    # Apply selected upgrades
+    # Apply selected upgrades safely using .clip() on Pandas Series
     renovated_house = current_house.copy()
-    renovated_house["GrLivArea"] += add_sqft
+    renovated_house["GrLivArea"] = renovated_house["GrLivArea"] + add_sqft
     if add_bath:
-        renovated_house["FullBath"] += 1
+        renovated_house["FullBath"] = renovated_house["FullBath"] + 1
     if add_garage:
-        renovated_house["GarageCars"] = min(4, renovated_house["GarageCars"] + 1)
+        renovated_house["GarageCars"] = (renovated_house["GarageCars"] + 1).clip(upper=4)
     if add_fireplace:
-        renovated_house["Fireplaces"] += 1
+        renovated_house["Fireplaces"] = renovated_house["Fireplaces"] + 1
     if upgrade_kitchen:
         renovated_house["KitchenQual"] = "Ex"
     if upgrade_quality > 0:
-        renovated_house["OverallQual"] = min(10, renovated_house["OverallQual"] + upgrade_quality)
+        renovated_house["OverallQual"] = (renovated_house["OverallQual"] + upgrade_quality).clip(upper=10)
 
-    any_upgrade = any([add_sqft > 0, add_bath, add_garage, add_fireplace, upgrade_kitchen, upgrade_quality > 0])
+    any_upgrade = any([
+        add_sqft > 0,
+        add_bath,
+        add_garage,
+        add_fireplace,
+        upgrade_kitchen,
+        upgrade_quality > 0,
+    ])
     if any_upgrade:
         renovated_house["YearRemodAdd"] = REF_YEAR
 
@@ -150,7 +171,7 @@ with col_sim:
     roi_pct = ((value_added - renovation_cost) / renovation_cost * 100) if renovation_cost > 0 else 0.0
 
     m1, m2, m3 = st.columns(3)
-    m1.metric("Post-Renovation Value", f"${new_price:,.0f}", f"+${value_added:,.0f}")
+    m1.metric("Post-Renovation Value", f"${new_price:,.0f}", f"${value_added:+,.0f}")
     m2.metric("Net Profit / Loss", f"${net_gain:,.0f}")
     m3.metric("Estimated ROI", f"{roi_pct:.1f}%")
 
@@ -161,9 +182,9 @@ st.subheader("💡 Which Single Upgrade Adds the Most Value to *This* House?")
 scenarios = {
     "Add 250 sq ft Living Area": lambda d: d.assign(GrLivArea=d["GrLivArea"] + 250, YearRemodAdd=REF_YEAR),
     "Kitchen -> Excellent": lambda d: d.assign(KitchenQual="Ex", YearRemodAdd=REF_YEAR),
-    "+1 Overall Quality": lambda d: d.assign(OverallQual=min(10, int(d["OverallQual"].iloc[0]) + 1), YearRemodAdd=REF_YEAR),
+    "+1 Overall Quality": lambda d: d.assign(OverallQual=(d["OverallQual"] + 1).clip(upper=10), YearRemodAdd=REF_YEAR),
     "Add 1 Full Bath": lambda d: d.assign(FullBath=d["FullBath"] + 1, YearRemodAdd=REF_YEAR),
-    "Add 1 Garage Space": lambda d: d.assign(GarageCars=min(4, int(d["GarageCars"].iloc[0]) + 1), YearRemodAdd=REF_YEAR),
+    "Add 1 Garage Space": lambda d: d.assign(GarageCars=(d["GarageCars"] + 1).clip(upper=4), YearRemodAdd=REF_YEAR),
     "Add 1 Fireplace": lambda d: d.assign(Fireplaces=d["Fireplaces"] + 1, YearRemodAdd=REF_YEAR),
 }
 
